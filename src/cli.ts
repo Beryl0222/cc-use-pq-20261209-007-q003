@@ -10,6 +10,7 @@ import {pack} from "./intake/pack.js";
 import {briefing,handoff,juryOffice} from "./office/officials.js";
 import {resultAudit,scoreCard} from "./office/steward.js";
 import {deviceWindow,groupClearance,stationReport} from "./office/stations.js";
+import {amend,amendmentQuery,amendmentRequest,verifyAmendment} from "./office/amendment.js";
 
 const shared=["--course","--input","--chunk"];
 const publication=["--group","--heat","--reference"];
@@ -21,7 +22,10 @@ const commands:Record<string,string[]>={
   groups:["--heat"],compare:["--other"],splits:["--heat","--other-heat","--bib"],
   receipts:["--device","--after","--limit"],locate:["--from","--to"],
   proof:["--request"],preview:publication,notice:[...publication,"--output"],
-  board:[...publication,"--output"],verify:["--notice"]
+  board:[...publication,"--output"],verify:["--notice"],
+  amend:["--other","--conflicts","--request","--original","--prior","--output"],
+  "amend-verify":["--other","--conflicts","--request","--original","--prior","--notice"],
+  "amend-query":["--original","--notice"]
 };
 
 const help=[
@@ -49,7 +53,10 @@ const help=[
   "preview --reference 名称 [--heat 轮次] [--group 小组]  签发前预览",
   "notice --reference 名称 [--heat 轮次] [--group 小组] --output 公告.json",
   "board --reference 名称 [--heat 轮次] [--group 小组] --output 公示.html",
-  "verify --notice 公告.json  用原始计时和赛道复算公告"
+  "verify --notice 公告.json  用原始计时和赛道复算公告",
+  "amend --other 更正来件 [--conflicts 冲突来件,……] --request 更正请求.json --original 原公告.json [--prior 上一更正公告.json] --output 更正公告.json  公告后办理更正",
+  "amend-verify --other 更正来件 [--conflicts 冲突来件,……] --request 更正请求.json --original 原公告.json [--prior 上一更正公告.json] --notice 更正公告.json  复算更正公告",
+  "amend-query --original 原公告.json --notice 更正公告.json  对照原公告与现行版本及回执位置"
 ].join("\n");
 
 class Options {
@@ -74,6 +81,11 @@ class Options {
   }
 
   identifier(tag:string){ return key(this.value(tag)); }
+
+  list(tag:string){
+    const value=this.optional(tag);
+    return value?value.split(",").filter(part=>part.length):[];
+  }
 
   optionalId(tag:string){
     const value=this.optional(tag);
@@ -173,6 +185,30 @@ export async function dispatch(command:string, raw:string[]){
     }
     case "verify":
       return verify(report,await document(opts.value("--notice")));
+    case "amend":{
+      const corrected=await replay(opts.value("--other"),course,chunk);
+      const conflictTapes=await Promise.all(opts.list("--conflicts").map(path=>replay(path,course,chunk)));
+      const request=amendmentRequest(await document(opts.value("--request"),65536));
+      const original=await document(opts.value("--original"));
+      const prior=opts.optional("--prior")?await document(opts.value("--prior")):original;
+      const outcome=amend(report,corrected,conflictTapes,original,prior,request);
+      await writeNew(opts.value("--output"),JSON.stringify(outcome.notice,null,2)+"\n");
+      return {digest:outcome.notice.digest,version:outcome.notice.version,idempotent:outcome.idempotent,
+        applied:outcome.notice.corrections.filter(c=>c.applied).length,
+        held:outcome.notice.corrections.filter(c=>!c.applied).length,published:outcome.notice.ranking.length};
+    }
+    case "amend-verify":{
+      const corrected=await replay(opts.value("--other"),course,chunk);
+      const conflictTapes=await Promise.all(opts.list("--conflicts").map(path=>replay(path,course,chunk)));
+      const request=amendmentRequest(await document(opts.value("--request"),65536));
+      const original=await document(opts.value("--original"));
+      const prior=opts.optional("--prior")?await document(opts.value("--prior")):original;
+      const notice=await document(opts.value("--notice"));
+      return verifyAmendment(report,corrected,conflictTapes,original,prior,request,notice as never);
+    }
+    case "amend-query":
+      return amendmentQuery(await document(opts.value("--original")),
+        await document(opts.value("--notice")) as never);
     default:
       throw new TapeFault("command",0,"未知命令");
   }
